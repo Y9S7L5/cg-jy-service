@@ -43,3 +43,6 @@ build/
 ### Logs ###
 *.log
 logs/
+
+### Editor local history ###
+.history/

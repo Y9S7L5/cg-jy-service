@@ -419,6 +419,27 @@
             border-color: #3498db;
             color: #3498db;
         }
+        /* 一键高亮按钮 */
+        .btn-highlight {
+            background: transparent;
+            border: 1px solid #e6a23c;
+            color: #e6a23c;
+            font-weight: 600;
+        }
+        .btn-highlight:hover {
+            border-color: #cf9236;
+            color: #cf9236;
+            background: #fdf6ec;
+        }
+        .btn-highlight.active {
+            background: #e6a23c;
+            border-color: #e6a23c;
+            color: #fff;
+        }
+        .btn-highlight.active:hover {
+            background: #cf9236;
+            border-color: #cf9236;
+        }
         /* 表格滚动 */
         .table-wrapper {
             flex: 1;
@@ -638,6 +659,7 @@
                         趋势分析
                     </span>
                     <div style="display: flex; gap: 6px;">
+                        <button class="btn btn-highlight" id="btnHighlight" onclick="toggleHighlight()">一键高亮</button>
                         <button class="btn btn-outline" onclick="exportToPDF()">打印/导出</button>
                         <button class="btn btn-outline" onclick="clearChart()">清空</button>
                     </div>
@@ -661,6 +683,7 @@
         // ============ 握手机制 ============
         let hostData = null; // 宿主回传的数据 { account, patient, token }
         let currentPatientKey = null; // 当前患者唯一标识，用于判断是否需要清空勾选
+        let isHighlightMode = false; // 一键高亮状态
 
         // 向宿主发送就绪信号
         function notifyReady() {
@@ -859,11 +882,12 @@
         // 数据来源：VI_ICU_EXAM_ITEM 的 resultStatus、reflow、refHigh
         function judgeStatus(item) {
             // 优先使用 resultStatus 判断（上下箭头）
-            var status = item.resultStatus || item.almFlag || '';
-            if (status === '↑') return 'high';
-            if (status === '↓') return 'low';
-            if (status === '↑↑') return 'critical';
-            if (status === '↓↓') return 'critical';
+            var status = String(item.resultStatus || item.almFlag || '');
+            var upCount = (status.match(/↑/g) || []).length;
+            var downCount = (status.match(/↓/g) || []).length;
+            // 单箭头为偏高/偏低，两个及以上箭头（↑↑、↑↑↑…）视为危急
+            if (upCount > 0) return upCount >= 2 ? 'critical' : 'high';
+            if (downCount > 0) return downCount >= 2 ? 'critical' : 'low';
 
             // 检查是否有参考范围
             var hasRefLow = item.reflow !== undefined && item.reflow !== null && item.reflow !== '';
@@ -888,6 +912,16 @@
                 if (val > hi) return 'high';
             }
             return 'normal';
+        }
+
+        // 生成状态展示文案：有箭头标记时显示 危急(↑↑)/偏高(↑)/偏低(↓)，无标记只显示文字，无异常显示正常
+        function buildStatusText(status, flag) {
+            var marker = String(flag || '').match(/[↑↓]+/);
+            var arrow = marker ? '(' + marker[0] + ')' : '';
+            if (status === 'critical') return '危急' + arrow;
+            if (status === 'high') return '偏高' + arrow;
+            if (status === 'low') return '偏低' + arrow;
+            return '正常';
         }
 
         // 请求某个检验项目的历史趋势数据
@@ -923,6 +957,8 @@
 
         // 图表实例
         let trendChart = null;
+        // 图表X轴对应的原始时间值（trendChart.data.labels 存的是格式化显示文本，不能用于反查 item.time）
+        let chartRawTimes = [];
 
         // 颜色配置
         const chartColors = [
@@ -1052,12 +1088,7 @@
                     // 明细行（div）
                     items.forEach(item => {
                         const statusClass = `value-${item.status}`;
-                        const statusText = {
-                            'normal': '正常',
-                            'low': '↓',
-                            'high': '↑',
-                            'critical': '危急'
-                        }[item.status];
+                        const statusText = buildStatusText(item.status, item.resultStatus || item.almFlag);
                         const checked = selectedItems.has(item.name) ? 'checked' : '';
 
                         html += `
@@ -1159,6 +1190,110 @@
             updateSelectedTags();
         }
 
+        // ============ 一键高亮功能 ============
+
+        // 公共函数：获取检验值的状态标签
+        function getStatusLabel(item, firstItem, value) {
+            let status = '';
+            const resultStatus = String(item.resultStatus || item.almFlag || '');
+            const upCount = (resultStatus.match(/↑/g) || []).length;
+            const downCount = (resultStatus.match(/↓/g) || []).length;
+
+            // 单箭头为偏高/偏低，两个及以上箭头（↑↑、↑↑↑…）视为危急；统一返回 critical/high/low 关键字
+            if (upCount > 0) {
+                status = upCount >= 2 ? 'critical' : 'high';
+            } else if (downCount > 0) {
+                status = downCount >= 2 ? 'critical' : 'low';
+            } else {
+                const reflow = item.reflow || firstItem.reflow;
+                const refHigh = item.refHigh || firstItem.refHigh;
+                const hasRefLow = reflow !== undefined && reflow !== null && reflow !== '';
+                const hasRefHigh = refHigh !== undefined && refHigh !== null && refHigh !== '';
+
+                if ((hasRefLow || hasRefHigh) && !isNaN(value)) {
+                    const lo = hasRefLow ? parseFloat(reflow) : 0;
+                    const hi = hasRefHigh ? parseFloat(refHigh) : 999;
+                    if (hasRefLow && hasRefHigh) {
+                        if (value < lo * 0.7 || value > hi * 1.5) status = 'critical';
+                        else if (value < lo) status = 'low';
+                        else if (value > hi) status = 'high';
+                    } else if (hasRefLow && value < lo) {
+                        status = 'low';
+                    } else if (hasRefHigh && value > hi) {
+                        status = 'high';
+                    }
+                }
+            }
+            return status;
+        }
+
+        // Chart.js 自定义插件：一键高亮标签
+        const highlightLabelsPlugin = {
+            id: 'highlightLabels',
+            afterDatasetsDraw(chart) {
+                if (!isHighlightMode) return;
+                const ctx = chart.ctx;
+                ctx.save();
+
+                chart.data.datasets.forEach((dataset, datasetIndex) => {
+                    const meta = chart.getDatasetMeta(datasetIndex);
+                    const items = selectedItems.get(dataset.label) || [];
+                    const firstItem = items[0] || {};
+                    const unit = firstItem.unit || '';
+                    const sortedTimes = Array.from(new Set(items.map(i => i.time))).sort();
+                    const color = dataset.borderColor;
+
+                    meta.data.forEach((point, dataIndex) => {
+                        const value = dataset.data[dataIndex];
+                        if (value === null || value === undefined) return;
+
+                        const actualTime = (chartRawTimes || [])[dataIndex];
+                        const actualItem = items.find(i => i.time === actualTime) || firstItem;
+                        const status = getStatusLabel(actualItem, firstItem, value);
+                        const statusText = status ? ` [${buildStatusText(status, actualItem.resultStatus || actualItem.almFlag)}]` : '';
+                        const text = `${value} ${unit}${statusText}`;
+
+                        ctx.font = 'bold 11px -apple-system, BlinkMacSystemFont, "Microsoft YaHei", sans-serif';
+                        const textWidth = ctx.measureText(text).width;
+                        const padding = 3;
+                        const x = point.x - textWidth / 2 - padding;
+                        const y = point.y - 22;
+
+                        ctx.fillStyle = 'rgba(255, 255, 255, 0.85)';
+                        ctx.beginPath();
+                        ctx.roundRect(x, y - 10, textWidth + padding * 2, 16, 2);
+                        ctx.fill();
+
+                        ctx.fillStyle = color;
+                        ctx.textAlign = 'center';
+                        ctx.textBaseline = 'middle';
+                        ctx.fillText(text, point.x, y - 2);
+                    });
+                });
+
+                ctx.restore();
+            }
+        };
+
+        // 注册插件
+        Chart.register(highlightLabelsPlugin);
+
+        // 切换一键高亮
+        function toggleHighlight() {
+            isHighlightMode = !isHighlightMode;
+            const btn = document.getElementById('btnHighlight');
+            if (isHighlightMode) {
+                btn.textContent = '取消一键高亮';
+                btn.classList.add('active');
+            } else {
+                btn.textContent = '一键高亮';
+                btn.classList.remove('active');
+            }
+            if (trendChart) {
+                trendChart.update();
+            }
+        }
+
         // 初始化图表
         function initChart() {
             const ctx = document.getElementById('trendChart').getContext('2d');
@@ -1187,53 +1322,17 @@
                                 label: function(context) {
                                     const label = context.dataset.label || '';
                                     const value = context.parsed.y;
-                                    // 从 selectedItems 获取实际数据
                                     const items = selectedItems.get(label) || [];
                                     const firstItem = items[0] || {};
                                     const unit = firstItem.unit || '';
 
-                                    // 查找对应时间点的数据
-                                    const timeIndex = context.dataIndex;
-                                    const sortedTimes = Array.from(new Set(items.map(i => i.time))).sort();
-                                    const actualTime = sortedTimes[timeIndex];
+                                    // 用图表全局原始时间轴定位（labels 是格式化文本，无法反查 item.time）
+                                    const actualTime = (chartRawTimes || [])[context.dataIndex];
                                     const actualItem = items.find(i => i.time === actualTime) || {};
 
-                                    // 优先使用 resultStatus 判断
-                                    let status = '正常';
-                                    const resultStatus = actualItem.resultStatus || actualItem.almFlag || '';
-
-                                    if (resultStatus === '↑') {
-                                        status = '↑';
-                                    } else if (resultStatus === '↓') {
-                                        status = '↓';
-                                    } else if (resultStatus === '↑↑' || resultStatus === '↓↓') {
-                                        status = '危急';
-                                    } else {
-                                        // 没有明确的状态标志，根据参考范围判断
-                                        const reflow = actualItem.reflow || firstItem.reflow;
-                                        const refHigh = actualItem.refHigh || firstItem.refHigh;
-                                        const hasRefLow = reflow !== undefined && reflow !== null && reflow !== '';
-                                        const hasRefHigh = refHigh !== undefined && refHigh !== null && refHigh !== '';
-
-                                        if (hasRefLow || hasRefHigh) {
-                                            const lo = hasRefLow ? parseFloat(reflow) : 0;
-                                            const hi = hasRefHigh ? parseFloat(refHigh) : 999;
-
-                                            if (!isNaN(value)) {
-                                                if (hasRefLow && hasRefHigh) {
-                                                    if (value < lo * 0.7 || value > hi * 1.5) status = '危急';
-                                                    else if (value < lo) status = '↓';
-                                                    else if (value > hi) status = '↑';
-                                                } else if (hasRefLow) {
-                                                    if (value < lo) status = '↓';
-                                                } else if (hasRefHigh) {
-                                                    if (value > hi) status = '↑';
-                                                }
-                                            }
-                                        }
-                                    }
-
-                                    return `${label}: ${value} ${unit} [${status}]`;
+                                    const status = getStatusLabel(actualItem, firstItem, value);
+                                    const statusText = buildStatusText(status, actualItem.resultStatus || actualItem.almFlag);
+                                    return `${label}: ${value} ${unit} [${statusText}]`;
                                 }
                             }
                         }
@@ -1261,6 +1360,7 @@
             const yAxisLegend = document.getElementById('yAxisLegend');
 
             if (selectedItems.size === 0) {
+                chartRawTimes = [];
                 trendChart.data.labels = [];
                 trendChart.data.datasets = [];
                 trendChart.options.scales = { x: { grid: { display: false } } };
@@ -1347,6 +1447,7 @@
                 };
             });
 
+            chartRawTimes = sortedTimes;
             trendChart.data.labels = sortedTimes.map(time => {
                 const date = new Date(time);
                 return `${date.getMonth()+1}/${date.getDate()} ${date.getHours()}:${String(date.getMinutes()).padStart(2, '0')}`;
