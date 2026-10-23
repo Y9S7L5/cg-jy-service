@@ -771,6 +771,7 @@
                 else gender = patient.gender;
             }
 
+            // 诊断先按原字段占位渲染，待诊断历史补全后按新逻辑刷新
             grid.innerHTML = `
                 <div class="info-item"><span class="info-label">姓名</span><span class="info-value">${patient.name || '--'}</span></div>
                 <div class="info-item"><span class="info-label">住院号</span><span class="info-value">${patient.mrn || '--'}</span></div>
@@ -778,9 +779,242 @@
                 <div class="info-item"><span class="info-label">科室</span><span class="info-value">${patient.dept || '--'}</span></div>
                 <div class="info-item"><span class="info-label">床号</span><span class="info-value">${patient.hisBed || '--'}</span></div>
                 <div class="info-item"><span class="info-label">转入日期</span><span class="info-value">${formatISODate(patient.icuAdmissionTime)}</span></div>
-                <div class="info-item"><span class="info-label">诊断</span><span class="info-value highlight">${patient.clinicalDiagnosis || '--'}</span></div>
+                <div class="info-item"><span class="info-label">诊断</span><span class="info-value highlight" id="patientDiagnosis">${patient.clinicalDiagnosis || '--'}</span></div>
                 <div class="info-item"><span class="info-label">主管医生</span><span class="info-value">${patient.bedPhysician || '--'}</span></div>
             `;
+
+            refreshDiagnosisDisplay(patient);
+        }
+
+        // ============ 诊断历史解析 ============
+        // 移植自 sjm1-app diagnosis-history.util.ts / diagnosis-history.service.ts：
+        // 1. 旧逻辑门槛：status === 'discharged' 且出科时间 < 2026-09-24 13:00+08:00 → 保持原输出（clinicalDiagnosis）不动。
+        // 2. 新逻辑：按 patient.diagnosisHistoryList 按时间区间匹配（检验视图患者卡片取当前时间，即最新诊断），
+        //    过滤 editor === '数据导入' 的条目；取第一诊断（按 ; ； , ， | ｜ 拆分）。
+        // 3. 历史为空 → 回退 clinicalDiagnosis → diagnosis → admissionDiagnosis，取第一段。
+        // 4. 宿主负载缺 diagnosisHistoryList 时，从 /api/patient 补全（按 pid/mrn 缓存）。
+
+        var DIAGNOSIS_LOGIC_CUTOFF_MS = Date.parse('2026-09-24T13:00:00+08:00');
+        var SHANGHAI_OFFSET_MS = 8 * 3600 * 1000;
+        var diagFetchCache = {}; // key -> Promise<fetched|null>，同一患者只请求一次
+
+        // 解析数据库/API时间（对应 form-date.util.ts parseDatabaseUtcTime），失败返回 null
+        function parseDatabaseUtcTime(value) {
+            if (value === null || value === undefined) return null;
+            if (value instanceof Date) return isNaN(value.getTime()) ? null : value;
+            if (typeof value === 'number') {
+                var dn = new Date(value);
+                return isNaN(dn.getTime()) ? null : dn;
+            }
+            if (typeof value !== 'string') return null;
+            var raw = value.trim();
+            if (!raw) return null;
+            // Unix毫秒时间戳
+            if (/^\d{13,}$/.test(raw)) {
+                var dm = new Date(Number(raw));
+                return isNaN(dm.getTime()) ? null : dm;
+            }
+            // 纯日期 YYYY-MM-DD（按UTC）
+            if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) {
+                var dday = new Date(raw + 'T00:00:00Z');
+                return isNaN(dday.getTime()) ? null : dday;
+            }
+            // Legacy Java Date.toString(): "Fri Jul 24 09:00:00 CST 2026"（CST = UTC+8）
+            var lm = raw.match(/^[A-Za-z]{3}\s+([A-Za-z]{3})\s+(\d{1,2})\s+(\d{2}):(\d{2}):(\d{2})\s+[A-Za-z]{2,5}\s+(\d{4})$/);
+            if (lm) {
+                var months = { Jan: 0, Feb: 1, Mar: 2, Apr: 3, May: 4, Jun: 5, Jul: 6, Aug: 7, Sep: 8, Oct: 9, Nov: 10, Dec: 11 };
+                var mi = months[lm[1]];
+                if (mi !== undefined) {
+                    var localMs = Date.UTC(Number(lm[6]), mi, Number(lm[2]), Number(lm[3]), Number(lm[4]), Number(lm[5]));
+                    var dcst = new Date(localMs - SHANGHAI_OFFSET_MS);
+                    return isNaN(dcst.getTime()) ? null : dcst;
+                }
+            }
+            // ISO格式：带Z/偏移量，或无时区按UTC
+            if (/^\d{4}-\d{2}-\d{2}/.test(raw)) {
+                var normalized = raw.replace(' ', 'T');
+                var hasTZ = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(normalized);
+                var diso = new Date(hasTZ ? normalized : normalized + 'Z');
+                return isNaN(diso.getTime()) ? null : diso;
+            }
+            var d = new Date(raw);
+            return isNaN(d.getTime()) ? null : d;
+        }
+
+        // 时间值 → 毫秒；支持 datetime-local（无秒/无时区=上海墙上时间），失败返回 NaN
+        function diagToTimeMs(value) {
+            if (value === null || value === undefined) return NaN;
+            if (typeof value === 'number') return isFinite(value) ? value : NaN;
+            if (value instanceof Date) return isNaN(value.getTime()) ? NaN : value.getTime();
+            if (typeof value !== 'string') return NaN;
+            var v = value.trim();
+            var local = v.match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/);
+            if (local) {
+                return Date.UTC(+local[1], +local[2] - 1, +local[3], +local[4], +local[5], 0, 0) - SHANGHAI_OFFSET_MS;
+            }
+            var d = parseDatabaseUtcTime(v);
+            return d ? d.getTime() : NaN;
+        }
+
+        // 是否启用新诊断逻辑：已出科且出科时间早于截止点 → 旧逻辑
+        function useNewDiagnosisLogic(patient) {
+            if (!patient) return true;
+            var status = String(patient.status ?? '').trim().toLowerCase();
+            var ts = diagToTimeMs(patient.icuDischargeTime ?? patient.dischargeTime);
+            var legacy = status === 'discharged' && isFinite(ts) && ts < DIAGNOSIS_LOGIC_CUTOFF_MS;
+            return !legacy;
+        }
+
+        // 取第一诊断段：按 ; ； , ， | ｜ 拆分
+        function firstDiagnosisSegment(raw) {
+            var value = String(raw ?? '').trim();
+            if (!value) return '';
+            var seps = [';', '；', ',', '，', '|', '｜'];
+            var idx = -1;
+            for (var i = 0; i < seps.length; i++) {
+                var cur = value.indexOf(seps[i]);
+                if (cur >= 0 && (idx < 0 || cur < idx)) idx = cur;
+            }
+            return idx >= 0 ? value.substring(0, idx).trim() : value;
+        }
+
+        // 归一化诊断历史：过滤"数据导入"条目与无效时间，升序排序
+        function normalizeDiagHistory(history) {
+            if (!Array.isArray(history)) return [];
+            var list = [];
+            for (var i = 0; i < history.length; i++) {
+                var item = history[i];
+                if (!item || typeof item !== 'object') continue;
+                if (String(item.editor ?? '').trim() === '数据导入') continue;
+                var t = diagToTimeMs(item.time);
+                if (!isFinite(t)) continue;
+                var entry = {};
+                for (var k in item) entry[k] = item[k];
+                entry.time = t;
+                list.push(entry);
+            }
+            list.sort(function (a, b) { return Number(a.time) - Number(b.time); });
+            return list;
+        }
+
+        // 历史匹配：仅1条直通；否则取最后一条 time≤queryTime；都晚于则取第一条
+        function matchDiagnosisHistory(history, queryTimeMs) {
+            var list = normalizeDiagHistory(history);
+            if (!list.length) return null;
+            if (list.length === 1) return list[0];
+            var q = isFinite(queryTimeMs) ? queryTimeMs : Date.now();
+            var matched = null;
+            for (var i = 0; i < list.length; i++) {
+                var t = Number(list[i].time);
+                if (isFinite(t) && t <= q) matched = list[i];
+            }
+            return matched || list[0];
+        }
+
+        // 空历史回退：clinicalDiagnosis → diagnosis → admissionDiagnosis，取第一段
+        function resolveBlankDiagnosis(patient, legacyText) {
+            if (!patient || !useNewDiagnosisLogic(patient)) return legacyText ?? '';
+            var raw = patient.clinicalDiagnosis ?? patient.diagnosis ?? patient.admissionDiagnosis ?? '';
+            return firstDiagnosisSegment(String(raw));
+        }
+
+        // 核心解析：旧逻辑患者透传 legacyText；新逻辑按历史匹配取第一诊断
+        function resolveDiagnosisDisplay(patient, queryTimeMs, legacyText) {
+            if (!patient || !useNewDiagnosisLogic(patient)) return legacyText ?? '';
+            var hist = normalizeDiagHistory(patient.diagnosisHistoryList);
+            if (hist.length) {
+                var q = isFinite(queryTimeMs) ? queryTimeMs : Date.now();
+                var entry = matchDiagnosisHistory(hist, q);
+                return firstDiagnosisSegment(entry && entry.diagnosis);
+            }
+            return resolveBlankDiagnosis(patient, legacyText);
+        }
+
+        // 获取患者主键（对应 getSmartCarePatientPid）
+        function getDiagPatientPid(patient) {
+            if (!patient) return '';
+            return String(patient.id ?? patient._id ?? patient.pid ?? patient.patientId ?? patient.patientID ?? patient.hisPid ?? '').trim();
+        }
+
+        // 补全诊断历史：宿主负载缺 diagnosisHistoryList 时从后端拉取，失败原样返回
+        function ensureDiagnosisPatient(patient) {
+            if (!patient) return Promise.resolve(patient);
+            if (Array.isArray(patient.diagnosisHistoryList)) return Promise.resolve(patient);
+
+            var pid = getDiagPatientPid(patient);
+            var mrn = String(patient.mrn ?? patient.hospitalNo ?? patient.hisPid ?? '').trim();
+            var key = pid || mrn;
+            if (!key) return Promise.resolve(patient);
+
+            if (!diagFetchCache[key]) {
+                diagFetchCache[key] = fetchDiagnosisPatient(pid, mrn);
+            }
+            return diagFetchCache[key].then(function (fetched) {
+                return mergeDiagnosisPatient(patient, fetched);
+            });
+        }
+
+        // 按 pid 优先查询，失败回退 mrn；失败时返回 null
+        function fetchDiagnosisPatient(pid, mrn) {
+            var baseUrl = window.location.origin;
+            var token = hostData?.token;
+            function get(url) {
+                return fetch(url, {
+                    method: 'GET',
+                    headers: {
+                        'Authorization': 'Bearer ' + token,
+                        'Content-Type': 'application/json'
+                    }
+                })
+                .then(function (res) {
+                    if (!res.ok) throw new Error('HTTP ' + res.status);
+                    return res.json();
+                })
+                .then(function (res) {
+                    return (res && res.code === 200) ? res.data : null;
+                })
+                .catch(function () { return null; });
+            }
+
+            if (pid) {
+                return get(baseUrl + '/api/patient?id=' + encodeURIComponent(pid)).then(function (fetched) {
+                    if (fetched) return fetched;
+                    if (!mrn) return null;
+                    return get(baseUrl + '/api/patient/by-mrn?mrn=' + encodeURIComponent(mrn));
+                });
+            }
+            return get(baseUrl + '/api/patient/by-mrn?mrn=' + encodeURIComponent(mrn));
+        }
+
+        // 宿主展示字段优先；历史/状态/出科时间缺失时用接口值（对应 mergePatient）
+        function mergeDiagnosisPatient(host, fetched) {
+            if (!fetched || typeof fetched !== 'object') return host;
+            var merged = {};
+            for (var k in host) merged[k] = host[k];
+            var fields = ['diagnosisHistoryList', 'status', 'icuDischargeTime', 'dischargeTime', 'outTime'];
+            for (var i = 0; i < fields.length; i++) {
+                var f = fields[i];
+                if ((merged[f] === undefined || merged[f] === null) && fetched[f] !== undefined) {
+                    merged[f] = fetched[f];
+                }
+            }
+            // 历史仍缺失时显式置空数组，避免重复请求
+            if (!Array.isArray(merged.diagnosisHistoryList)) {
+                merged.diagnosisHistoryList = Array.isArray(fetched.diagnosisHistoryList)
+                    ? fetched.diagnosisHistoryList
+                    : [];
+            }
+            return merged;
+        }
+
+        // 刷新诊断展示：卡片无数据时间点，queryTime 取当前时间（即最新生效诊断）
+        function refreshDiagnosisDisplay(patient) {
+            var legacyText = patient.clinicalDiagnosis || '--';
+            ensureDiagnosisPatient(patient).then(function (merged) {
+                var text = resolveDiagnosisDisplay(merged, Date.now(), legacyText) || '--';
+                var el = document.getElementById('patientDiagnosis');
+                if (el) el.textContent = text;
+            });
         }
 
         // 请求真实检验数据
