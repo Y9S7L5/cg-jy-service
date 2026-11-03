@@ -780,7 +780,7 @@
                 <div class="info-item"><span class="info-label">床号</span><span class="info-value">${patient.hisBed || '--'}</span></div>
                 <div class="info-item"><span class="info-label">转入日期</span><span class="info-value">${formatISODate(patient.icuAdmissionTime)}</span></div>
                 <div class="info-item"><span class="info-label">诊断</span><span class="info-value highlight" id="patientDiagnosis">${patient.clinicalDiagnosis || '--'}</span></div>
-                <div class="info-item"><span class="info-label">主管医生</span><span class="info-value">${patient.bedPhysician || '--'}</span></div>
+                <div class="info-item"><span class="info-label">主管医生</span><span class="info-value">${patient.bedDoctor || '--'}</span></div>
             `;
 
             refreshDiagnosisDisplay(patient);
@@ -1471,21 +1471,14 @@
 
                 chart.data.datasets.forEach((dataset, datasetIndex) => {
                     const meta = chart.getDatasetMeta(datasetIndex);
-                    const items = selectedItems.get(dataset.label) || [];
-                    const firstItem = items[0] || {};
-                    const unit = firstItem.unit || '';
-                    const sortedTimes = Array.from(new Set(items.map(i => i.time))).sort();
                     const color = dataset.borderColor;
 
                     meta.data.forEach((point, dataIndex) => {
                         const value = dataset.data[dataIndex];
                         if (value === null || value === undefined) return;
 
-                        const actualTime = (chartRawTimes || [])[dataIndex];
-                        const actualItem = items.find(i => i.time === actualTime) || firstItem;
-                        const status = getStatusLabel(actualItem, firstItem, value);
-                        const statusText = status ? ` [${buildStatusText(status, actualItem.resultStatus || actualItem.almFlag)}]` : '';
-                        const text = `${value} ${unit}${statusText}`;
+                        // 只展示数值本身，不带单位和状态标识
+                        const text = String(value);
 
                         ctx.font = 'bold 11px -apple-system, BlinkMacSystemFont, "Microsoft YaHei", sans-serif';
                         const textWidth = ctx.measureText(text).width;
