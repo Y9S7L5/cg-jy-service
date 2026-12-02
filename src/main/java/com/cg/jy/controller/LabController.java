@@ -12,6 +12,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -106,6 +107,9 @@ public class LabController {
                 Query itemQuery = new Query(Criteria.where("reportID").is(reportID));
                 List<Map> items = mongoTemplate.find(itemQuery, Map.class, "VI_ICU_EXAM_ITEM");
 
+                // 按 showNo 展示顺序排序（历史数据 showNo 可能为空，空值排在后面并保持原顺序）
+                sortByShowNo(items);
+
                 examData.put("items", items);
                 examList.add(examData);
             }
@@ -149,5 +153,39 @@ public class LabController {
         }
 
         return result;
+    }
+
+    /**
+     * 按 showNo（小项目展示顺序）升序排序。
+     * showNo 为新加字段，历史数据可能缺失或为空，处理规则：
+     * 1. showNo 为空/非法的记录排在最后；
+     * 2. 排序是稳定的，showNo 相同或为空的记录保持数据库原有相对顺序，
+     *    因此全为历史数据（showNo 均为空）的报告展示顺序不受影响。
+     */
+    private static void sortByShowNo(List<Map> items) {
+        items.sort(Comparator.comparing(
+                item -> parseShowNo(item.get("showNo")),
+                Comparator.nullsLast(Comparator.naturalOrder())));
+    }
+
+    /**
+     * 解析 showNo 字段，兼容 Integer/Long/Double/String 等类型，无法解析时返回 null
+     */
+    private static Integer parseShowNo(Object val) {
+        if (val == null) {
+            return null;
+        }
+        if (val instanceof Number) {
+            return ((Number) val).intValue();
+        }
+        String s = val.toString().trim();
+        if (s.isEmpty()) {
+            return null;
+        }
+        try {
+            return (int) Double.parseDouble(s);
+        } catch (NumberFormatException e) {
+            return null;
+        }
     }
 }
