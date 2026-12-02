@@ -268,7 +268,7 @@
         }
         .chart-section h2 {
             color: #2c3e50;
-            font-size: 19px;
+            font-size: 23px;
             margin-bottom: 12px;
             padding-bottom: 10px;
             border-bottom: 1px solid #eee;
@@ -277,10 +277,10 @@
             justify-content: space-between;
             flex-shrink: 0;
         }
-        /* 趋势分析区域内按钮字体 +2px（不影响左侧检验明细区） */
+        /* 趋势分析区域内按钮字体加大（不影响左侧检验明细区） */
         .chart-section .btn,
         .chart-section .btn-toggle {
-            font-size: 16px;
+            font-size: 20px;
         }
         .chart-section h2 > span {
             text-align: left;
@@ -330,7 +330,7 @@
             background: white;
             border-radius: 6px;
             border-left: 3px solid;
-            font-size: 15px;
+            font-size: 19px;
             position: relative;
             /* 右上角预留 X 按钮位置 */
             padding-right: 26px;
@@ -341,11 +341,11 @@
             white-space: nowrap;
             overflow: hidden;
             text-overflow: ellipsis;
-            font-size: 15px;
+            font-size: 19px;
         }
         .y-axis-item .axis-range {
             color: #666;
-            font-size: 14px;
+            font-size: 18px;
             line-height: 1.4;
         }
         /* 图例卡片右上角取消选择按钮 */
@@ -354,7 +354,7 @@
             top: 4px;
             right: 6px;
             cursor: pointer;
-            font-size: 16px;
+            font-size: 20px;
             line-height: 1;
             color: #999;
             padding: 2px;
@@ -377,7 +377,7 @@
             height: 100%;
             color: #999;
             gap: 10px;
-            font-size: 18px;
+            font-size: 22px;
         }
         .chart-empty::before {
             content: "📊";
@@ -1502,15 +1502,15 @@
                         // 只展示数值本身，不带单位和状态标识
                         const text = String(value);
 
-                        ctx.font = 'bold 13px -apple-system, BlinkMacSystemFont, "Microsoft YaHei", sans-serif';
+                        ctx.font = 'bold 17px -apple-system, BlinkMacSystemFont, "Microsoft YaHei", sans-serif';
                         const textWidth = ctx.measureText(text).width;
                         const padding = 3;
                         const x = point.x - textWidth / 2 - padding;
-                        const y = point.y - 22;
+                        const y = point.y - 24;
 
                         ctx.fillStyle = 'rgba(255, 255, 255, 0.85)';
                         ctx.beginPath();
-                        ctx.roundRect(x, y - 10, textWidth + padding * 2, 16, 2);
+                        ctx.roundRect(x, y - 12, textWidth + padding * 2, 20, 2);
                         ctx.fill();
 
                         ctx.fillStyle = color;
@@ -1567,8 +1567,8 @@
                         tooltip: {
                             mode: 'index',
                             intersect: false,
-                            titleFont: { size: 14 },
-                            bodyFont: { size: 14 },
+                            titleFont: { size: 18 },
+                            bodyFont: { size: 18 },
                             callbacks: {
                                 label: function(context) {
                                     const label = context.dataset.label || '';
@@ -1594,7 +1594,7 @@
                                 display: false
                             },
                             ticks: {
-                                font: { size: 14 }
+                                font: { size: 18 }
                             }
                         }
                         // Y轴将在updateTrendChart中动态生成
@@ -1617,7 +1617,7 @@
                 chartRawTimes = [];
                 trendChart.data.labels = [];
                 trendChart.data.datasets = [];
-                trendChart.options.scales = { x: { grid: { display: false }, ticks: { font: { size: 14 } } } };
+                trendChart.options.scales = { x: { grid: { display: false }, ticks: { font: { size: 18 } } } };
                 trendChart.update();
                 chartEmpty.style.display = 'flex';
                 yAxisLegend.innerHTML = '';
@@ -1638,7 +1638,7 @@
                 x: {
                     grid: { display: false },
                     ticks: {
-                        font: { size: 14 }
+                        font: { size: 18 }
                     }
                 }
             };
@@ -1680,7 +1680,7 @@
                     },
                     ticks: {
                         color: color,
-                        font: { size: 13 }
+                        font: { size: 17 }
                     },
                     title: {
                         display: false
